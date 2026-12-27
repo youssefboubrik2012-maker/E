@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Atelier IA</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;gap:8px;font:16px -apple-system,sans-serif;
+padding:calc(8px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom))}
+textarea,select,button{font:inherit;border-radius:10px;padding:10px;border:1px solid #888}
+#code{flex:1;min-height:0;font:12px ui-monospace,monospace}
+button{background:#07f;color:#fff;border:0}
+button:disabled{opacity:.4}
+div.ligne{display:flex;gap:8px}
+.ligne>*{flex:1;min-width:0}
+#vue{position:fixed;inset:0;background:Canvas;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+#vue[hidden]{display:none}
+iframe{flex:1;border:0;background:#fff}
+</style>
+</head>
+<body>
+<small id="etat">Chargement…</small>
+<div class="ligne"><select id="liste" aria-label="Historique"></select><button id="neuf">Nouveau</button></div>
+<textarea id="code" spellcheck="false" autocapitalize="off" placeholder="Le code apparaît ici (modifiable)"></textarea>
+<textarea id="demande" rows="2" placeholder="Ex. : un morpion, ou « ajoute un score »"></textarea>
+<div class="ligne"><button id="creer" disabled>Créer / modifier</button><button id="lancer">▶ Lancer</button></div>
+<div id="vue" hidden><button id="fermer">Fermer</button><iframe id="cadre" sandbox="allow-scripts"></iframe></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const MODELE = "Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC";
+let projets = [], courant, ia;
+try { projets = JSON.parse(localStorage.getItem("atelier")) || []; } catch {}
+
+function afficher() {
+  $("liste").replaceChildren(new Option("Historique", ""), ...projets.map(p => new Option(p.titre, p.id)));
+  $("liste").value = courant ?? "";
+}
+function sauver(titre) {
+  if (!$("code").value) return;
+  let p = projets.find(x => x.id === courant);
+  if (!p) {
+    courant = String(Date.now());
+    projets.unshift(p = { id: courant, titre: (titre || "Projet").slice(0, 30) });
+    projets.length = Math.min(projets.length, 20);
+  }
+  p.code = $("code").value;
+  try { localStorage.setItem("atelier", JSON.stringify(projets)); }
+  catch { $("etat").textContent = "Historique non enregistré"; }
+  afficher();
+}
+afficher();
+$("liste").onchange = () => {
+  const p = projets.find(x => x.id === $("liste").value);
+  if (p) { courant = p.id; $("code").value = p.code; }
+};
+$("neuf").onclick = () => { courant = null; $("code").value = ""; $("demande").value = ""; afficher(); };
+$("code").onchange = () => sauver();
+$("lancer").onclick = () => { $("cadre").srcdoc = $("code").value; $("vue").hidden = false; };
+$("fermer").onclick = () => { $("cadre").srcdoc = ""; $("vue").hidden = true; };
+
+$("creer").onclick = async () => {
+  const demande = $("demande").value.trim();
+  if (!demande) return;
+  const ancien = $("code").value;
+  const verrou = v => ["creer","neuf","liste","lancer"].forEach(i => $(i).disabled = v);
+  verrou(true);
+  $("etat").textContent = "Écriture du code…";
+  try {
+    await ia.resetChat();
+    const flux = await ia.chat.completions.create({
+      stream: true, temperature: 0.2,
+      messages: [
+        { role: "system", content: "Réponds uniquement par un fichier HTML complet et court, CSS et JavaScript inclus, sans bibliothèque externe, adapté à un écran de téléphone avec des commandes tactiles. Aucune explication." },
+        { role: "user", content: ancien ? `Code actuel :\n${ancien}\n\nModifie-le : ${demande}\nRenvoie le fichier complet.` : demande }
+      ]
+    });
+    let texte = "", fin;
+    for await (const bout of flux) {
+      texte += bout.choices[0]?.delta?.content ?? "";
+      fin = bout.choices[0]?.finish_reason ?? fin;
+      $("code").value = texte;
+    }
+    const bloc = texte.match(/```(?:html)?\s*([\s\S]*?)(```|$)/);
+    $("code").value = (bloc ? bloc[1] : texte).trim();
+    sauver(demande);
+    $("etat").textContent = fin === "length" ? "Code coupé : demandez plus simple" : "Prêt : touchez Lancer";
+    $("demande").value = "";
+  } catch (e) {
+    $("code").value = ancien;
+    $("etat").textContent = "Erreur : " + e.message;
+  }
+  verrou(false);
+};
+
+try {
+  if ("serviceWorker" in navigator) {
+    await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+  }
+  if (!navigator.gpu) throw new Error("WebGPU indisponible : mettez iOS à jour.");
+  const { CreateMLCEngine } = await import("https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.84/+esm");
+  ia = await CreateMLCEngine(MODELE, { initProgressCallback: r => $("etat").textContent = r.text });
+  $("etat").textContent = "IA prête, sur votre iPhone";
+  $("creer").disabled = false;
+} catch (e) {
+  $("etat").textContent = "Erreur : " + e.message;
+}
+</script>
+</body>
+</html>
